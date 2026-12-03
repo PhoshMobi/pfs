@@ -271,6 +271,9 @@ mod imp {
             glib::g_debug!(LOG_DOMAIN, "Multiple changed to {multiple}");
             self.multiple.set(multiple);
 
+            let vadjustment = self.grid_view.vadjustment();
+            let scroll_value = vadjustment.as_ref().map_or(0.0, |adj| adj.value());
+
             let selection_model: gtk::SelectionModel = if multiple {
                 gtk::MultiSelection::new(Some(self.sorted_list.get())).into()
             } else {
@@ -291,6 +294,20 @@ mod imp {
 
             let binding = self.selection_model.borrow();
             self.grid_view.set_model(binding.as_ref());
+
+            // Gtk's GridView resets the scroll position on model change in the next layout
+            // phase so we need to restore one frame later.
+            if let Some(vadjustment) = vadjustment.filter(|_| scroll_value > 0.0) {
+                let ticks = Cell::new(0);
+                self.grid_view.add_tick_callback(move |_, _| {
+                    ticks.set(ticks.get() + 1);
+                    if ticks.get() < 2 {
+                        return glib::ControlFlow::Continue;
+                    }
+                    vadjustment.set_value(scroll_value);
+                    glib::ControlFlow::Break
+                });
+            }
 
             obj.notify_multiple();
         }
