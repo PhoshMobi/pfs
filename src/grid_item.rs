@@ -238,7 +238,7 @@ impl GridItem {
     fn show_context_menu(&self, x: f64, y: f64) {
         let fs = self.get_file_selector();
 
-        self.action_set_enabled("grid-item.show-property", !fs.close_on_done());
+        self.action_set_enabled("grid-item.show-property", fs.is_file_manager());
 
         let imp = self.imp();
         let popover = &imp.context_menu;
