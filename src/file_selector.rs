@@ -1095,6 +1095,11 @@ impl FileSelector {
     pub fn is_bookmark(&self, uri: &str) -> bool {
         self.imp().bookmarks_box.is_bookmark(uri)
     }
+
+    /// Whether the user switched the directory view to multiple selection.
+    pub(crate) fn selecting_multiple(&self) -> bool {
+        self.imp().dir_view.multiple()
+    }
 }
 
 /// A [builder-pattern] type to construct [`FileSelector`] objects.
