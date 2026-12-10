@@ -1,6 +1,7 @@
 # List of source files containing translatable strings.
 src/file_props.rs
 src/file_selector.rs
+src/grid_item.rs
 src/init.rs
 src/places_box.rs
 src/mount_item.rs
