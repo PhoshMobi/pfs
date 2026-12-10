@@ -661,8 +661,6 @@ pub mod imp {
 
         #[template_callback]
         fn on_create_new_folder_clicked(&self, _button: gtk::Button) {
-            use gio::IOErrorEnum;
-
             let entry = self.new_folder_entry.get();
             let Some(file) = self.get_file_for_name(&entry.buffer().text()) else {
                 return;
@@ -686,8 +684,6 @@ pub mod imp {
                     #[weak(rename_to = this)]
                     self,
                     move |result| {
-                        use gettextrs::gettext;
-
                         dir_view.set_monitored(true);
                         let Err(e) = result else {
                             this.obj().set_current_folder(file);
@@ -696,30 +692,8 @@ pub mod imp {
                             return;
                         };
 
-                        let reason = if let Some(file_error) = e.kind::<IOErrorEnum>() {
-                            match file_error {
-                                IOErrorEnum::Exists => gettext("already exists"),
-                                IOErrorEnum::PermissionDenied => gettext("permission denied"),
-                                IOErrorEnum::FilenameTooLong => gettext("name too long"),
-                                IOErrorEnum::InvalidFilename => gettext("invalid filename"),
-                                _ => gettext("unexpected error"),
-                            }
-                        } else {
-                            String::new()
-                        };
-
-                        let msg = if reason.is_empty() {
-                            gettext("Failed to create folder")
-                        } else {
-                            gettext("Failed to create folder: {}").replacen(
-                                "{}",
-                                reason.as_str(),
-                                1,
-                            )
-                        };
-
                         let banner = this.new_folder_msg_banner.get();
-                        banner.set_title(msg.as_str());
+                        banner.set_title(&util::create_folder_error_message(&e));
                         banner.set_revealed(true);
                         entry.grab_focus_without_selecting();
                         entry.add_css_class("error");

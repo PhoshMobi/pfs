@@ -90,6 +90,23 @@ pub fn is_valid_folder(folder: Option<&gio::File>) -> bool {
     folder.as_ref().unwrap().path().is_some()
 }
 
+/// A user visible message for a failed folder creation
+pub fn create_folder_error_message(error: &glib::Error) -> String {
+    use gettextrs::gettext;
+    use gio::IOErrorEnum;
+
+    let reason = match error.kind::<IOErrorEnum>() {
+        Some(IOErrorEnum::Exists) => gettext("already exists"),
+        Some(IOErrorEnum::PermissionDenied) => gettext("permission denied"),
+        Some(IOErrorEnum::FilenameTooLong) => gettext("name too long"),
+        Some(IOErrorEnum::InvalidFilename) => gettext("invalid filename"),
+        Some(_) => gettext("unexpected error"),
+        None => return gettext("Failed to create folder"),
+    };
+
+    gettext("Failed to create folder: {}").replacen("{}", &reason, 1)
+}
+
 pub fn is_schema_installed() -> bool {
     let source = gio::SettingsSchemaSource::default();
     if source.is_none() {
@@ -98,4 +115,27 @@ pub fn is_schema_installed() -> bool {
     let source = source.unwrap();
 
     source.lookup("mobi.phosh.FileSelector", true).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_create_folder_error_message() {
+        let msg = |kind| create_folder_error_message(&glib::Error::new(kind, ""));
+
+        assert_eq!(
+            msg(gio::IOErrorEnum::Exists),
+            "Failed to create folder: already exists"
+        );
+        assert_eq!(
+            msg(gio::IOErrorEnum::Failed),
+            "Failed to create folder: unexpected error"
+        );
+        assert_eq!(
+            create_folder_error_message(&glib::Error::new(glib::FileError::Acces, "")),
+            "Failed to create folder"
+        );
+    }
 }
