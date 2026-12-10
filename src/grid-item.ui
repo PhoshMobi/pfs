@@ -87,6 +87,11 @@
     </section>
     <section>
       <item>
+        <attribute name="label" translatable="yes">New folder…</attribute>
+        <attribute name="action">grid-item.new-folder</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+      <item>
         <attribute name="label" translatable="yes">Select multiple</attribute>
         <attribute name="action">file-selector.select-multiple</attribute>
         <attribute name="hidden-when">action-disabled</attribute>
