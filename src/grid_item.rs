@@ -67,6 +67,9 @@ mod imp {
             klass.install_action("grid-item.del-bookmark", None, move |item, _, _| {
                 item.del_bookmark();
             });
+            klass.install_action("grid-item.delete", None, move |item, _, _| {
+                item.confirm_delete();
+            });
         }
 
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
@@ -144,6 +147,19 @@ impl Default for GridItem {
     fn default() -> Self {
         glib::Object::new::<Self>()
     }
+}
+
+/// Deletes `file`. Directories are removed together with their content.
+fn delete_recursive(file: &gio::File) -> Result<(), glib::Error> {
+    let flags = gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS;
+
+    if file.query_file_type(flags, gio::Cancellable::NONE) == gio::FileType::Directory {
+        for info in file.enumerate_children("standard::name", flags, gio::Cancellable::NONE)? {
+            delete_recursive(&file.child(info?.name()))?;
+        }
+    }
+
+    file.delete(gio::Cancellable::NONE)
 }
 
 #[gtk::template_callbacks]
@@ -235,10 +251,64 @@ impl GridItem {
         file_selector.show_toast(toast);
     }
 
+    fn confirm_delete(&self) {
+        let file_selector = self.get_file_selector();
+        let uri = self.get_file().uri();
+        let name = self.imp().label.text();
+        let body = gettextrs::gettext("Do you really want to remove {}?").replacen("{}", &name, 1);
+
+        let dialog = adw::AlertDialog::builder()
+            .title(gettextrs::gettext("Delete?"))
+            .body(&body)
+            .close_response("cancel")
+            .default_response("cancel")
+            .build();
+
+        dialog.add_response("cancel", &gettextrs::gettext("Cancel"));
+        dialog.add_response("delete", &gettextrs::gettext("_Delete"));
+        dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+
+        dialog.choose(
+            Some(&file_selector.clone()),
+            None::<&gio::Cancellable>,
+            move |response| {
+                if response == "delete" {
+                    Self::delete(file_selector, uri.to_string(), name.to_string());
+                }
+            },
+        );
+    }
+
+    fn delete(file_selector: FileSelector, uri: String, name: String) {
+        glib::g_debug!(LOG_DOMAIN, "Deleting {uri}");
+
+        // The grid item might get recycled meanwhile so don't hold on to it
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(move || delete_recursive(&gio::File::for_uri(&uri)))
+                .await
+                .unwrap_or_else(|_| Err(glib::Error::new(gio::IOErrorEnum::Failed, "panicked")));
+
+            let message = match result {
+                Ok(()) => gettextrs::gettext("Deleted"),
+                Err(e) => {
+                    glib::g_warning!(LOG_DOMAIN, "Failed to delete {name}: {e}");
+                    gettextrs::gettext("Failed to delete {}").replacen("{}", &name, 1)
+                }
+            };
+
+            let toast = adw::Toast::builder().title(&message).timeout(2).build();
+            file_selector.show_toast(toast);
+        });
+    }
+
     fn show_context_menu(&self, x: f64, y: f64) {
         let fs = self.get_file_selector();
 
-        self.action_set_enabled("grid-item.show-property", !fs.close_on_done());
+        self.action_set_enabled("grid-item.show-property", fs.is_file_manager());
+        self.action_set_enabled(
+            "grid-item.delete",
+            fs.is_file_manager() && !fs.selecting_multiple(),
+        );
 
         let imp = self.imp();
         let popover = &imp.context_menu;
@@ -274,5 +344,35 @@ impl GridItem {
     #[template_callback]
     fn on_right_click_pressed(&self, _n_press: i32, x: f64, y: f64) {
         self.show_context_menu(x, y);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_delete_recursive() {
+        let base = std::env::temp_dir().join(format!("pfs-delete-{}", std::process::id()));
+        let outside = base.join("outside");
+        let victim = base.join("victim");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(victim.join("sub/subsub")).unwrap();
+        std::fs::write(outside.join("keep.txt"), "").unwrap();
+        std::fs::write(victim.join("a.txt"), "").unwrap();
+        std::fs::write(victim.join("sub/subsub/b.txt"), "").unwrap();
+        // Must be removed as link, not followed
+        std::os::unix::fs::symlink(&outside, victim.join("link")).unwrap();
+
+        delete_recursive(&gio::File::for_path(&victim)).unwrap();
+
+        assert!(!victim.exists());
+        assert!(outside.join("keep.txt").exists());
+
+        delete_recursive(&gio::File::for_path(outside.join("keep.txt"))).unwrap();
+        assert!(!outside.join("keep.txt").exists());
+        assert!(delete_recursive(&gio::File::for_path(&victim)).is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

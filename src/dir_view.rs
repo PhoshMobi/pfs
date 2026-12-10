@@ -173,6 +173,18 @@ mod imp {
             self.set_has_selection(has_selection);
         }
 
+        fn update_has_selection(&self) {
+            // In directory selection mode `update_directory_selection` decides
+            if self.directories_only.get() {
+                return;
+            }
+
+            let Some(model) = self.selection_model.borrow().clone() else {
+                return;
+            };
+            self.set_has_selection(!model.selection().is_empty());
+        }
+
         fn set_folder(&self, folder: Option<gio::File>) {
             let obj = self.obj();
             let oldfolder = self.folder.borrow().clone();
@@ -288,6 +300,17 @@ mod imp {
                 #[weak(rename_to = this)]
                 self,
                 move |_, position, n_items| this.obj().on_selection_changed(position, n_items)
+            ));
+
+            // Removing selected items doesn't emit `selection-changed`
+            selection_model.connect_items_changed(glib::clone!(
+                #[weak(rename_to = this)]
+                self,
+                move |_, _, removed, _| {
+                    if removed > 0 {
+                        this.update_has_selection();
+                    }
+                }
             ));
 
             *self.selection_model.borrow_mut() = Some(selection_model);
@@ -1050,5 +1073,56 @@ impl DirView {
         let dlist = imp.directory_list.get();
 
         dlist.set_monitored(monitored);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn wait_for(what: &str, cond: impl Fn() -> bool) {
+        let ctx = glib::MainContext::default();
+        let deadline = Instant::now() + Duration::from_secs(5);
+
+        while !cond() {
+            assert!(Instant::now() < deadline, "timed out: {what}");
+            ctx.iteration(false);
+        }
+    }
+
+    fn removing_selected_item_clears_has_selection(multiple: bool) {
+        let dir = std::env::temp_dir().join(format!("pfs-test-{}-{multiple}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "").unwrap();
+
+        let view = DirView::new();
+        view.set_multiple(multiple);
+        view.set_property("folder", gio::File::for_path(&dir));
+        let n_items = || view.imp().sorted_list.n_items();
+        wait_for("load", || n_items() == 1);
+
+        view.imp()
+            .selection_model
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .select_item(0, true);
+        wait_for("select", || view.has_selection());
+
+        std::fs::remove_file(dir.join("a.txt")).unwrap();
+        wait_for("remove", || n_items() == 0);
+
+        assert!(!view.has_selection(), "multiple={multiple}");
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn test_removing_selected_item_clears_has_selection() {
+        gtk::init().unwrap();
+        crate::init::init();
+
+        removing_selected_item_clears_has_selection(false);
+        removing_selected_item_clears_has_selection(true);
     }
 }
