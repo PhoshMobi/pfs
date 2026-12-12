@@ -70,6 +70,9 @@ mod imp {
             klass.install_action("grid-item.delete", None, move |item, _, _| {
                 item.confirm_delete();
             });
+            klass.install_action("grid-item.new-folder", None, move |item, _, _| {
+                item.get_file_selector().new_folder_dialog();
+            });
         }
 
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
@@ -308,6 +311,10 @@ impl GridItem {
         self.action_set_enabled(
             "grid-item.delete",
             fs.is_file_manager() && !fs.selecting_multiple(),
+        );
+        self.action_set_enabled(
+            "grid-item.new-folder",
+            fs.is_file_manager() && fs.can_write(),
         );
 
         let imp = self.imp();

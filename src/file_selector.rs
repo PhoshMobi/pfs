@@ -479,7 +479,7 @@ pub mod imp {
             Some(ret.to_variant())
         }
 
-        fn get_file_for_name(&self, filename: &str) -> Option<gio::File> {
+        pub(super) fn get_file_for_name(&self, filename: &str) -> Option<gio::File> {
             if filename.is_empty() {
                 return None;
             }
@@ -661,8 +661,6 @@ pub mod imp {
 
         #[template_callback]
         fn on_create_new_folder_clicked(&self, _button: gtk::Button) {
-            use gio::IOErrorEnum;
-
             let entry = self.new_folder_entry.get();
             let Some(file) = self.get_file_for_name(&entry.buffer().text()) else {
                 return;
@@ -686,8 +684,6 @@ pub mod imp {
                     #[weak(rename_to = this)]
                     self,
                     move |result| {
-                        use gettextrs::gettext;
-
                         dir_view.set_monitored(true);
                         let Err(e) = result else {
                             this.obj().set_current_folder(file);
@@ -696,30 +692,8 @@ pub mod imp {
                             return;
                         };
 
-                        let reason = if let Some(file_error) = e.kind::<IOErrorEnum>() {
-                            match file_error {
-                                IOErrorEnum::Exists => gettext("already exists"),
-                                IOErrorEnum::PermissionDenied => gettext("permission denied"),
-                                IOErrorEnum::FilenameTooLong => gettext("name too long"),
-                                IOErrorEnum::InvalidFilename => gettext("invalid filename"),
-                                _ => gettext("unexpected error"),
-                            }
-                        } else {
-                            String::new()
-                        };
-
-                        let msg = if reason.is_empty() {
-                            gettext("Failed to create folder")
-                        } else {
-                            gettext("Failed to create folder: {}").replacen(
-                                "{}",
-                                reason.as_str(),
-                                1,
-                            )
-                        };
-
                         let banner = this.new_folder_msg_banner.get();
-                        banner.set_title(msg.as_str());
+                        banner.set_title(&util::create_folder_error_message(&e));
                         banner.set_revealed(true);
                         entry.grab_focus_without_selecting();
                         entry.add_css_class("error");
@@ -1002,6 +976,89 @@ impl FileSelector {
         }
 
         self.update_icon_size_action_sensitivity();
+    }
+
+    pub(crate) fn new_folder_dialog(&self) {
+        let entry = gtk::Entry::builder()
+            .placeholder_text(gettextrs::gettext("Enter folder name…"))
+            .activates_default(true)
+            .build();
+
+        let dialog = adw::AlertDialog::builder()
+            .heading(gettextrs::gettext("New folder"))
+            .extra_child(&entry)
+            .close_response("cancel")
+            .default_response("create")
+            .build();
+
+        dialog.add_response("cancel", &gettextrs::gettext("Cancel"));
+        dialog.add_response("create", &gettextrs::gettext("_Create"));
+        dialog.set_response_appearance("create", adw::ResponseAppearance::Suggested);
+        dialog.set_response_enabled("create", false);
+
+        entry.connect_changed(glib::clone!(
+            #[weak(rename_to = this)]
+            self,
+            #[weak]
+            dialog,
+            move |entry| {
+                let exists = this
+                    .imp()
+                    .get_file_for_name(&entry.text())
+                    .map(|file| file.query_exists(gio::Cancellable::NONE));
+
+                if exists == Some(true) {
+                    entry.add_css_class("warning");
+                    dialog.set_body(&gettextrs::gettext("Folder exists"));
+                } else {
+                    entry.remove_css_class("warning");
+                    dialog.set_body("");
+                }
+                dialog.set_response_enabled("create", exists == Some(false));
+            }
+        ));
+
+        dialog.choose(
+            Some(self),
+            None::<&gio::Cancellable>,
+            glib::clone!(
+                #[weak(rename_to = this)]
+                self,
+                move |response| {
+                    if response == "create" {
+                        this.create_folder(&entry.text());
+                    }
+                }
+            ),
+        );
+    }
+
+    fn create_folder(&self, name: &str) {
+        let Some(file) = self.imp().get_file_for_name(name) else {
+            return;
+        };
+
+        glib::g_debug!(LOG_DOMAIN, "Creating folder {}", file.uri());
+        file.make_directory_async(
+            glib::Priority::DEFAULT,
+            gio::Cancellable::NONE,
+            glib::clone!(
+                #[weak(rename_to = this)]
+                self,
+                move |result| {
+                    let Err(e) = result else {
+                        return;
+                    };
+
+                    glib::g_warning!(LOG_DOMAIN, "Failed to create folder: {e}");
+                    let toast = adw::Toast::builder()
+                        .title(util::create_folder_error_message(&e))
+                        .timeout(2)
+                        .build();
+                    this.show_toast(toast);
+                }
+            ),
+        );
     }
 
     fn confirm_overwrite(&self, file: &gio::File) {
