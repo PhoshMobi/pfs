@@ -99,7 +99,8 @@ fn io_error_reason(error: &glib::Error) -> Option<String> {
         IOErrorEnum::Exists => gettext("already exists"),
         IOErrorEnum::PermissionDenied => gettext("permission denied"),
         IOErrorEnum::FilenameTooLong => gettext("name too long"),
-        IOErrorEnum::InvalidFilename => gettext("invalid filename"),
+        // GIO reports e.g. a "/" in a name this way
+        IOErrorEnum::InvalidFilename | IOErrorEnum::InvalidArgument => gettext("invalid filename"),
         _ => gettext("unexpected error"),
     };
 
@@ -137,6 +138,10 @@ mod tests {
         assert_eq!(
             msg(gio::IOErrorEnum::Exists),
             "Failed to create folder: already exists"
+        );
+        assert_eq!(
+            msg(gio::IOErrorEnum::InvalidArgument),
+            "Failed to create folder: invalid filename"
         );
         assert_eq!(
             msg(gio::IOErrorEnum::Failed),
