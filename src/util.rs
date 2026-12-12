@@ -127,6 +127,16 @@ pub fn rename_error_message(error: &glib::Error) -> String {
     }
 }
 
+/// A user visible message for a failed copy
+pub fn copy_error_message(error: &glib::Error) -> String {
+    use gettextrs::gettext;
+
+    match io_error_reason(error) {
+        Some(reason) => gettext("Failed to copy: {}").replacen("{}", &reason, 1),
+        None => gettext("Failed to copy"),
+    }
+}
+
 pub fn is_schema_installed() -> bool {
     let source = gio::SettingsSchemaSource::default();
     if source.is_none() {
@@ -140,6 +150,30 @@ pub fn is_schema_installed() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_copy_error_message() {
+        let dir = std::env::temp_dir().join(format!("pfs-copymsg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a"), "").unwrap();
+        std::fs::write(dir.join("b"), "").unwrap();
+
+        let err = gio::File::for_path(dir.join("a"))
+            .copy(
+                &gio::File::for_path(dir.join("b")),
+                gio::FileCopyFlags::NONE,
+                gio::Cancellable::NONE,
+                None::<&mut dyn FnMut(i64, i64)>,
+            )
+            .unwrap_err();
+        assert_eq!(copy_error_message(&err), "Failed to copy: already exists");
+        assert_eq!(
+            copy_error_message(&glib::Error::new(glib::FileError::Acces, "")),
+            "Failed to copy"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn test_rename_error_message() {
