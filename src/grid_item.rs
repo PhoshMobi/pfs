@@ -72,7 +72,10 @@ mod imp {
                 item.del_bookmark();
             });
             klass.install_action("grid-item.copy", None, move |item, _, _| {
-                item.copy_dialog();
+                item.transfer_dialog(Transfer::Copy);
+            });
+            klass.install_action("grid-item.move", None, move |item, _, _| {
+                item.transfer_dialog(Transfer::Move);
             });
             klass.install_action("grid-item.rename", None, move |item, _, _| {
                 item.rename_dialog();
@@ -175,22 +178,42 @@ fn delete_recursive(file: &gio::File) -> Result<(), glib::Error> {
     file.delete(gio::Cancellable::NONE)
 }
 
-/// Copies `sources` into `target_dir`. Never overwrites.
+/// What to do with the files when they're sent to another folder
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Transfer {
+    Copy,
+    Move,
+}
+
+/// Copies or moves `sources` into `target_dir`. Never overwrites.
 ///
-/// Returns the errors of the files that couldn't be copied.
-fn copy_files(sources: &[gio::File], target_dir: &gio::File) -> Vec<glib::Error> {
+/// Returns the errors of the files that couldn't be transferred.
+fn transfer_files(
+    transfer: Transfer,
+    sources: &[gio::File],
+    target_dir: &gio::File,
+) -> Vec<glib::Error> {
+    let flags = gio::FileCopyFlags::NOFOLLOW_SYMLINKS;
+
     sources
         .iter()
         .filter_map(|source| {
             let dest = target_dir.child(source.basename()?);
-            source
-                .copy(
+            match transfer {
+                Transfer::Copy => source.copy(
                     &dest,
-                    gio::FileCopyFlags::NOFOLLOW_SYMLINKS,
+                    flags,
                     gio::Cancellable::NONE,
                     None::<&mut dyn FnMut(i64, i64)>,
-                )
-                .err()
+                ),
+                Transfer::Move => source.move_(
+                    &dest,
+                    flags,
+                    gio::Cancellable::NONE,
+                    None::<&mut dyn FnMut(i64, i64)>,
+                ),
+            }
+            .err()
         })
         .collect()
 }
@@ -284,7 +307,7 @@ impl GridItem {
         file_selector.show_toast(toast);
     }
 
-    fn copy_dialog(&self) {
+    fn transfer_dialog(&self, transfer: Transfer) {
         let file_selector = self.get_file_selector();
         let file = self.get_file();
 
@@ -298,9 +321,13 @@ impl GridItem {
             return;
         }
 
+        let (title, accept_label) = match transfer {
+            Transfer::Copy => (gettextrs::gettext("Copy to"), gettextrs::gettext("Copy")),
+            Transfer::Move => (gettextrs::gettext("Move to"), gettextrs::gettext("Move")),
+        };
         let mut picker = FileSelectorBuilder::new()
-            .title(&gettextrs::gettext("Copy to"))
-            .accept_label(&gettextrs::gettext("Copy"));
+            .title(&title)
+            .accept_label(&accept_label);
         if let Some(parent) = file.parent() {
             picker = picker.current_folder(parent);
         }
@@ -325,17 +352,27 @@ impl GridItem {
                         return;
                     };
 
-                    Self::copy(&file_selector, sources.clone(), gio::File::for_uri(&target));
+                    Self::transfer(
+                        &file_selector,
+                        transfer,
+                        sources.clone(),
+                        gio::File::for_uri(&target),
+                    );
                 }
             ),
         );
         picker.present();
     }
 
-    fn copy(file_selector: &FileSelector, sources: Vec<gio::File>, target_dir: gio::File) {
+    fn transfer(
+        file_selector: &FileSelector,
+        transfer: Transfer,
+        sources: Vec<gio::File>,
+        target_dir: gio::File,
+    ) {
         glib::g_debug!(
             LOG_DOMAIN,
-            "Copying {} file(s) to {}",
+            "{transfer:?} {} file(s) to {}",
             sources.len(),
             target_dir.uri()
         );
@@ -345,21 +382,31 @@ impl GridItem {
             file_selector,
             async move {
                 let total = sources.len();
-                let errors = gio::spawn_blocking(move || copy_files(&sources, &target_dir))
-                    .await
-                    .unwrap_or_else(|_| {
-                        vec![glib::Error::new(gio::IOErrorEnum::Failed, "panicked")]
-                    });
+                let errors =
+                    gio::spawn_blocking(move || transfer_files(transfer, &sources, &target_dir))
+                        .await
+                        .unwrap_or_else(|_| {
+                            vec![glib::Error::new(gio::IOErrorEnum::Failed, "panicked")]
+                        });
                 for e in &errors {
-                    glib::g_warning!(LOG_DOMAIN, "Failed to copy: {e}");
+                    glib::g_warning!(LOG_DOMAIN, "{transfer:?} failed: {e}");
                 }
 
-                let message = match errors.as_slice() {
-                    [] => gettextrs::gettext("Copied"),
-                    [e] if total == 1 => util::copy_error_message(e),
-                    _ => gettextrs::ngettext(
+                let message = match (errors.as_slice(), transfer) {
+                    ([], Transfer::Copy) => gettextrs::gettext("Copied"),
+                    ([], Transfer::Move) => gettextrs::gettext("Moved"),
+                    ([e], Transfer::Copy) if total == 1 => util::copy_error_message(e),
+                    ([e], Transfer::Move) if total == 1 => util::move_error_message(e),
+                    (_, Transfer::Copy) => gettextrs::ngettext(
                         "Failed to copy {} of {} file",
                         "Failed to copy {} of {} files",
+                        total as u32,
+                    )
+                    .replacen("{}", &errors.len().to_string(), 1)
+                    .replacen("{}", &total.to_string(), 1),
+                    (_, Transfer::Move) => gettextrs::ngettext(
+                        "Failed to move {} of {} file",
+                        "Failed to move {} of {} files",
                         total as u32,
                     )
                     .replacen("{}", &errors.len().to_string(), 1)
@@ -536,13 +583,15 @@ impl GridItem {
         let file = self.get_file();
         let uri = file.uri();
 
-        // Folders can't be copied yet
-        let can_copy = if fs.selecting_multiple() {
-            fs.selected().is_some()
-        } else {
-            info.file_type() != gio::FileType::Directory
-        };
-        self.action_set_enabled("grid-item.copy", fs.is_file_manager() && can_copy);
+        // Folders can't be copied or moved yet
+        let can_transfer = fs.is_file_manager()
+            && if fs.selecting_multiple() {
+                fs.selected().is_some()
+            } else {
+                info.file_type() != gio::FileType::Directory
+            };
+        self.action_set_enabled("grid-item.copy", can_transfer);
+        self.action_set_enabled("grid-item.move", can_transfer);
 
         let mut add_bookmark = false;
         let mut del_bookmark = false;
@@ -599,7 +648,7 @@ mod tests {
         };
         let target = gio::File::for_path(&dst);
 
-        let errors = copy_files(&files(&["a.txt", "b.txt", "link"]), &target);
+        let errors = transfer_files(Transfer::Copy, &files(&["a.txt", "b.txt", "link"]), &target);
         assert!(errors.is_empty());
         assert_eq!(std::fs::read_to_string(dst.join("a.txt")).unwrap(), "a");
         assert_eq!(std::fs::read_to_string(dst.join("b.txt")).unwrap(), "b");
@@ -612,19 +661,80 @@ mod tests {
         // Never overwrite but carry on with the other files
         std::fs::write(dst.join("a.txt"), "old").unwrap();
         std::fs::remove_file(dst.join("b.txt")).unwrap();
-        let errors = copy_files(&files(&["a.txt", "b.txt"]), &target);
+        let errors = transfer_files(Transfer::Copy, &files(&["a.txt", "b.txt"]), &target);
         assert_eq!(errors.len(), 1);
         assert_eq!(std::fs::read_to_string(dst.join("a.txt")).unwrap(), "old");
         assert_eq!(std::fs::read_to_string(dst.join("b.txt")).unwrap(), "b");
 
         // Copying onto itself must not truncate
-        let errors = copy_files(&files(&["a.txt"]), &gio::File::for_path(&src));
+        let errors = transfer_files(
+            Transfer::Copy,
+            &files(&["a.txt"]),
+            &gio::File::for_path(&src),
+        );
         assert_eq!(errors.len(), 1);
         assert_eq!(std::fs::read_to_string(src.join("a.txt")).unwrap(), "a");
 
         // Folders aren't supported
-        assert_eq!(copy_files(&files(&["dir"]), &target).len(), 1);
+        assert_eq!(
+            transfer_files(Transfer::Copy, &files(&["dir"]), &target).len(),
+            1
+        );
         assert!(!dst.join("dir").exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_move_files() {
+        let base = std::env::temp_dir().join(format!("pfs-move-{}", std::process::id()));
+        let outside = base.join("outside");
+        let src = base.join("src");
+        let dst = base.join("dst");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(outside.join("keep.txt"), "keep").unwrap();
+        std::fs::write(src.join("a.txt"), "a").unwrap();
+        std::fs::write(src.join("b.txt"), "b").unwrap();
+        // Must be moved as link, not followed
+        std::os::unix::fs::symlink(&outside, src.join("link")).unwrap();
+
+        let files = |names: &[&str]| -> Vec<gio::File> {
+            names
+                .iter()
+                .map(|name| gio::File::for_path(src.join(name)))
+                .collect()
+        };
+        let target = gio::File::for_path(&dst);
+
+        let errors = transfer_files(Transfer::Move, &files(&["a.txt", "link"]), &target);
+        assert!(errors.is_empty());
+        assert_eq!(std::fs::read_to_string(dst.join("a.txt")).unwrap(), "a");
+        assert!(std::fs::symlink_metadata(dst.join("link"))
+            .unwrap()
+            .is_symlink());
+        assert!(!src.join("a.txt").exists());
+        assert!(std::fs::symlink_metadata(src.join("link")).is_err());
+        assert!(outside.join("keep.txt").exists());
+
+        // Never overwrite but carry on with the other files, keep what wasn't moved
+        std::fs::write(src.join("a.txt"), "new").unwrap();
+        let errors = transfer_files(Transfer::Move, &files(&["a.txt", "b.txt"]), &target);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(std::fs::read_to_string(dst.join("a.txt")).unwrap(), "a");
+        assert_eq!(std::fs::read_to_string(src.join("a.txt")).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(dst.join("b.txt")).unwrap(), "b");
+        assert!(!src.join("b.txt").exists());
+
+        // Moving onto itself must not lose the file
+        let errors = transfer_files(
+            Transfer::Move,
+            &files(&["a.txt"]),
+            &gio::File::for_path(&src),
+        );
+        assert_eq!(errors.len(), 1);
+        assert_eq!(std::fs::read_to_string(src.join("a.txt")).unwrap(), "new");
 
         let _ = std::fs::remove_dir_all(&base);
     }

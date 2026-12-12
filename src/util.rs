@@ -137,6 +137,16 @@ pub fn copy_error_message(error: &glib::Error) -> String {
     }
 }
 
+/// A user visible message for a failed move
+pub fn move_error_message(error: &glib::Error) -> String {
+    use gettextrs::gettext;
+
+    match io_error_reason(error) {
+        Some(reason) => gettext("Failed to move: {}").replacen("{}", &reason, 1),
+        None => gettext("Failed to move"),
+    }
+}
+
 pub fn is_schema_installed() -> bool {
     let source = gio::SettingsSchemaSource::default();
     if source.is_none() {
@@ -170,6 +180,30 @@ mod tests {
         assert_eq!(
             copy_error_message(&glib::Error::new(glib::FileError::Acces, "")),
             "Failed to copy"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_move_error_message() {
+        let dir = std::env::temp_dir().join(format!("pfs-movemsg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a"), "").unwrap();
+        std::fs::write(dir.join("b"), "").unwrap();
+
+        let err = gio::File::for_path(dir.join("a"))
+            .move_(
+                &gio::File::for_path(dir.join("b")),
+                gio::FileCopyFlags::NONE,
+                gio::Cancellable::NONE,
+                None::<&mut dyn FnMut(i64, i64)>,
+            )
+            .unwrap_err();
+        assert_eq!(move_error_message(&err), "Failed to move: already exists");
+        assert_eq!(
+            move_error_message(&glib::Error::new(glib::FileError::Acces, "")),
+            "Failed to move"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
