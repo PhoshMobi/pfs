@@ -13,7 +13,8 @@ use gtk::{gio, glib, CompositeTemplate};
 use std::cell::{Cell, RefCell};
 
 use crate::{
-    config::LOG_DOMAIN, dir_view::ThumbnailMode, file_props::FileProps, file_selector::FileSelector,
+    config::LOG_DOMAIN, dir_view::ThumbnailMode, file_props::FileProps,
+    file_selector::FileSelector, util,
 };
 
 mod imp {
@@ -66,6 +67,9 @@ mod imp {
             });
             klass.install_action("grid-item.del-bookmark", None, move |item, _, _| {
                 item.del_bookmark();
+            });
+            klass.install_action("grid-item.rename", None, move |item, _, _| {
+                item.rename_dialog();
             });
             klass.install_action("grid-item.delete", None, move |item, _, _| {
                 item.confirm_delete();
@@ -254,6 +258,98 @@ impl GridItem {
         file_selector.show_toast(toast);
     }
 
+    fn rename_dialog(&self) {
+        let file_selector = self.get_file_selector();
+        let file = self.get_file();
+        let name = self.imp().label.text();
+
+        let entry = gtk::Entry::builder()
+            .text(name.clone())
+            .activates_default(true)
+            .build();
+
+        let dialog = adw::AlertDialog::builder()
+            .heading(gettextrs::gettext("Rename"))
+            .extra_child(&entry)
+            .close_response("cancel")
+            .default_response("rename")
+            .build();
+
+        dialog.add_response("cancel", &gettextrs::gettext("Cancel"));
+        dialog.add_response("rename", &gettextrs::gettext("_Rename"));
+        dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
+        dialog.set_response_enabled("rename", false);
+
+        entry.connect_changed(glib::clone!(
+            #[weak]
+            dialog,
+            #[strong]
+            file,
+            #[strong]
+            name,
+            move |entry| {
+                let new_name = entry.text();
+                let exists = new_name != name
+                    && file.parent().is_some_and(|dir| {
+                        dir.child(new_name.as_str())
+                            .query_exists(gio::Cancellable::NONE)
+                    });
+
+                if exists {
+                    entry.add_css_class("warning");
+                    dialog.set_body(&gettextrs::gettext("Name already exists"));
+                } else {
+                    entry.remove_css_class("warning");
+                    dialog.set_body("");
+                }
+                dialog.set_response_enabled(
+                    "rename",
+                    !new_name.is_empty() && new_name != name && !exists,
+                );
+            }
+        ));
+
+        dialog.choose(
+            Some(&file_selector),
+            None::<&gio::Cancellable>,
+            glib::clone!(
+                #[weak]
+                file_selector,
+                move |response| {
+                    if response == "rename" {
+                        Self::rename(&file_selector, &file, &entry.text());
+                    }
+                }
+            ),
+        );
+    }
+
+    fn rename(file_selector: &FileSelector, file: &gio::File, new_name: &str) {
+        glib::g_debug!(LOG_DOMAIN, "Renaming {} to {new_name}", file.uri());
+
+        file.set_display_name_async(
+            new_name,
+            glib::Priority::DEFAULT,
+            gio::Cancellable::NONE,
+            glib::clone!(
+                #[weak]
+                file_selector,
+                move |result| {
+                    let Err(e) = result else {
+                        return;
+                    };
+
+                    glib::g_warning!(LOG_DOMAIN, "Failed to rename: {e}");
+                    let toast = adw::Toast::builder()
+                        .title(util::rename_error_message(&e))
+                        .timeout(2)
+                        .build();
+                    file_selector.show_toast(toast);
+                }
+            ),
+        );
+    }
+
     fn confirm_delete(&self) {
         let file_selector = self.get_file_selector();
         let uri = self.get_file().uri();
@@ -308,6 +404,7 @@ impl GridItem {
         let fs = self.get_file_selector();
 
         self.action_set_enabled("grid-item.show-property", fs.is_file_manager());
+        self.action_set_enabled("grid-item.rename", fs.is_file_manager());
         self.action_set_enabled(
             "grid-item.delete",
             fs.is_file_manager() && !fs.selecting_multiple(),

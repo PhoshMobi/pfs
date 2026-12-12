@@ -117,6 +117,16 @@ pub fn create_folder_error_message(error: &glib::Error) -> String {
     }
 }
 
+/// A user visible message for a failed rename
+pub fn rename_error_message(error: &glib::Error) -> String {
+    use gettextrs::gettext;
+
+    match io_error_reason(error) {
+        Some(reason) => gettext("Failed to rename: {}").replacen("{}", &reason, 1),
+        None => gettext("Failed to rename"),
+    }
+}
+
 pub fn is_schema_installed() -> bool {
     let source = gio::SettingsSchemaSource::default();
     if source.is_none() {
@@ -130,6 +140,27 @@ pub fn is_schema_installed() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_rename_error_message() {
+        let dir = std::env::temp_dir().join(format!("pfs-rename-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a"), "").unwrap();
+
+        let err = gio::File::for_path(dir.join("a"))
+            .set_display_name("a/b", gio::Cancellable::NONE)
+            .unwrap_err();
+        assert_eq!(
+            rename_error_message(&err),
+            "Failed to rename: invalid filename"
+        );
+        assert_eq!(
+            rename_error_message(&glib::Error::new(glib::FileError::Acces, "")),
+            "Failed to rename"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn test_create_folder_error_message() {
