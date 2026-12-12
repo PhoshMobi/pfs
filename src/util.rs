@@ -90,21 +90,30 @@ pub fn is_valid_folder(folder: Option<&gio::File>) -> bool {
     folder.as_ref().unwrap().path().is_some()
 }
 
-/// A user visible message for a failed folder creation
-pub fn create_folder_error_message(error: &glib::Error) -> String {
+/// A short user visible reason for a failed I/O operation
+fn io_error_reason(error: &glib::Error) -> Option<String> {
     use gettextrs::gettext;
     use gio::IOErrorEnum;
 
-    let reason = match error.kind::<IOErrorEnum>() {
-        Some(IOErrorEnum::Exists) => gettext("already exists"),
-        Some(IOErrorEnum::PermissionDenied) => gettext("permission denied"),
-        Some(IOErrorEnum::FilenameTooLong) => gettext("name too long"),
-        Some(IOErrorEnum::InvalidFilename) => gettext("invalid filename"),
-        Some(_) => gettext("unexpected error"),
-        None => return gettext("Failed to create folder"),
+    let reason = match error.kind::<IOErrorEnum>()? {
+        IOErrorEnum::Exists => gettext("already exists"),
+        IOErrorEnum::PermissionDenied => gettext("permission denied"),
+        IOErrorEnum::FilenameTooLong => gettext("name too long"),
+        IOErrorEnum::InvalidFilename => gettext("invalid filename"),
+        _ => gettext("unexpected error"),
     };
 
-    gettext("Failed to create folder: {}").replacen("{}", &reason, 1)
+    Some(reason)
+}
+
+/// A user visible message for a failed folder creation
+pub fn create_folder_error_message(error: &glib::Error) -> String {
+    use gettextrs::gettext;
+
+    match io_error_reason(error) {
+        Some(reason) => gettext("Failed to create folder: {}").replacen("{}", &reason, 1),
+        None => gettext("Failed to create folder"),
+    }
 }
 
 pub fn is_schema_installed() -> bool {
