@@ -90,21 +90,41 @@ pub fn is_valid_folder(folder: Option<&gio::File>) -> bool {
     folder.as_ref().unwrap().path().is_some()
 }
 
-/// A user visible message for a failed folder creation
-pub fn create_folder_error_message(error: &glib::Error) -> String {
+/// A short user visible reason for a failed I/O operation
+fn io_error_reason(error: &glib::Error) -> Option<String> {
     use gettextrs::gettext;
     use gio::IOErrorEnum;
 
-    let reason = match error.kind::<IOErrorEnum>() {
-        Some(IOErrorEnum::Exists) => gettext("already exists"),
-        Some(IOErrorEnum::PermissionDenied) => gettext("permission denied"),
-        Some(IOErrorEnum::FilenameTooLong) => gettext("name too long"),
-        Some(IOErrorEnum::InvalidFilename) => gettext("invalid filename"),
-        Some(_) => gettext("unexpected error"),
-        None => return gettext("Failed to create folder"),
+    let reason = match error.kind::<IOErrorEnum>()? {
+        IOErrorEnum::Exists => gettext("already exists"),
+        IOErrorEnum::PermissionDenied => gettext("permission denied"),
+        IOErrorEnum::FilenameTooLong => gettext("name too long"),
+        // GIO reports e.g. a "/" in a name this way
+        IOErrorEnum::InvalidFilename | IOErrorEnum::InvalidArgument => gettext("invalid filename"),
+        _ => gettext("unexpected error"),
     };
 
-    gettext("Failed to create folder: {}").replacen("{}", &reason, 1)
+    Some(reason)
+}
+
+/// A user visible message for a failed folder creation
+pub fn create_folder_error_message(error: &glib::Error) -> String {
+    use gettextrs::gettext;
+
+    match io_error_reason(error) {
+        Some(reason) => gettext("Failed to create folder: {}").replacen("{}", &reason, 1),
+        None => gettext("Failed to create folder"),
+    }
+}
+
+/// A user visible message for a failed rename
+pub fn rename_error_message(error: &glib::Error) -> String {
+    use gettextrs::gettext;
+
+    match io_error_reason(error) {
+        Some(reason) => gettext("Failed to rename: {}").replacen("{}", &reason, 1),
+        None => gettext("Failed to rename"),
+    }
 }
 
 pub fn is_schema_installed() -> bool {
@@ -122,12 +142,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_rename_error_message() {
+        let dir = std::env::temp_dir().join(format!("pfs-rename-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a"), "").unwrap();
+
+        let err = gio::File::for_path(dir.join("a"))
+            .set_display_name("a/b", gio::Cancellable::NONE)
+            .unwrap_err();
+        assert_eq!(
+            rename_error_message(&err),
+            "Failed to rename: invalid filename"
+        );
+        assert_eq!(
+            rename_error_message(&glib::Error::new(glib::FileError::Acces, "")),
+            "Failed to rename"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_create_folder_error_message() {
         let msg = |kind| create_folder_error_message(&glib::Error::new(kind, ""));
 
         assert_eq!(
             msg(gio::IOErrorEnum::Exists),
             "Failed to create folder: already exists"
+        );
+        assert_eq!(
+            msg(gio::IOErrorEnum::InvalidArgument),
+            "Failed to create folder: invalid filename"
         );
         assert_eq!(
             msg(gio::IOErrorEnum::Failed),

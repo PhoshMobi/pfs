@@ -80,6 +80,11 @@
     </section>
     <section>
       <item>
+        <attribute name="label" translatable="yes">Rename…</attribute>
+        <attribute name="action">grid-item.rename</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+      <item>
         <attribute name="label" translatable="yes">Delete…</attribute>
         <attribute name="action">grid-item.delete</attribute>
         <attribute name="hidden-when">action-disabled</attribute>
