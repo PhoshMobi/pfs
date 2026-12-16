@@ -294,9 +294,8 @@ impl MountsBox {
                             glib::g_warning!(LOG_DOMAIN, "'{name}' is a unhandled volume");
                         }
                         continue;
-                    } else {
-                        glib::g_warning!(LOG_DOMAIN, "'{name}' is a unhandled network volume");
                     }
+                    glib::g_warning!(LOG_DOMAIN, "'{name}' is a unhandled network volume");
                 }
             } else {
                 let name = drive.name();
