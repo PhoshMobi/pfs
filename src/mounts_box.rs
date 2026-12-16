@@ -266,10 +266,10 @@ impl MountsBox {
         imp.flow_box.remove_all();
 
         let drives = volume_monitor.connected_drives();
-        for drive in drives.iter() {
+        for drive in &drives {
             let volumes = drive.volumes();
             if !volumes.is_empty() {
-                for volume in volumes.iter() {
+                for volume in &volumes {
                     let id = volume.identifier("class");
                     let name = volume.name();
 
@@ -310,7 +310,7 @@ impl MountsBox {
 
         // Add network volumes that don't have drive
         let volumes = volume_monitor.volumes();
-        for volume in volumes.iter() {
+        for volume in &volumes {
             let id = volume.identifier("class");
             let name = volume.name();
 
