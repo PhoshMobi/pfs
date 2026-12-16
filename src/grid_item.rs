@@ -13,8 +13,11 @@ use gtk::{gio, glib, CompositeTemplate};
 use std::cell::{Cell, RefCell};
 
 use crate::{
-    config::LOG_DOMAIN, dir_view::ThumbnailMode, file_props::FileProps,
-    file_selector::FileSelector, util,
+    config::LOG_DOMAIN,
+    dir_view::ThumbnailMode,
+    file_props::FileProps,
+    file_selector::{FileSelector, FileSelectorBuilder, FileSelectorMode},
+    util,
 };
 
 mod imp {
@@ -67,6 +70,12 @@ mod imp {
             });
             klass.install_action("grid-item.del-bookmark", None, move |item, _, _| {
                 item.del_bookmark();
+            });
+            klass.install_action("grid-item.copy", None, move |item, _, _| {
+                item.transfer_dialog(util::Transfer::Copy);
+            });
+            klass.install_action("grid-item.move", None, move |item, _, _| {
+                item.transfer_dialog(util::Transfer::Move);
             });
             klass.install_action("grid-item.rename", None, move |item, _, _| {
                 item.rename_dialog();
@@ -156,19 +165,6 @@ impl Default for GridItem {
     }
 }
 
-/// Deletes `file`. Directories are removed together with their content.
-fn delete_recursive(file: &gio::File) -> Result<(), glib::Error> {
-    let flags = gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS;
-
-    if file.query_file_type(flags, gio::Cancellable::NONE) == gio::FileType::Directory {
-        for info in file.enumerate_children("standard::name", flags, gio::Cancellable::NONE)? {
-            delete_recursive(&file.child(info?.name()))?;
-        }
-    }
-
-    file.delete(gio::Cancellable::NONE)
-}
-
 #[gtk::template_callbacks]
 impl GridItem {
     pub fn new() -> Self {
@@ -256,6 +252,117 @@ impl GridItem {
             .build();
 
         file_selector.show_toast(toast);
+    }
+
+    fn transfer_dialog(&self, transfer: util::Transfer) {
+        let file_selector = self.get_file_selector();
+        let file = self.get_file();
+
+        let sources: Vec<gio::File> = if file_selector.selecting_multiple() {
+            let uris = file_selector.selected().unwrap_or_default();
+            uris.iter().map(|uri| gio::File::for_uri(uri)).collect()
+        } else {
+            vec![file.clone()]
+        };
+        if sources.is_empty() {
+            return;
+        }
+
+        let (title, accept_label) = match transfer {
+            util::Transfer::Copy => (gettextrs::gettext("Copy to"), gettextrs::gettext("Copy")),
+            util::Transfer::Move => (gettextrs::gettext("Move to"), gettextrs::gettext("Move")),
+        };
+        let mut picker = FileSelectorBuilder::new()
+            .title(&title)
+            .accept_label(&accept_label);
+        if let Some(parent) = file.parent() {
+            picker = picker.current_folder(parent);
+        }
+        let picker = picker.build();
+
+        picker.set_mode(FileSelectorMode::SaveFiles);
+        picker.set_transient_for(Some(&file_selector));
+        picker.set_modal(true);
+
+        picker.connect_closure(
+            "done",
+            false,
+            glib::closure_local!(
+                #[weak]
+                file_selector,
+                move |picker: FileSelector, success: bool| {
+                    let Some(target) = picker
+                        .selected()
+                        .and_then(|uris| uris.into_iter().next())
+                        .filter(|_| success)
+                    else {
+                        return;
+                    };
+
+                    Self::transfer(
+                        &file_selector,
+                        transfer,
+                        sources.clone(),
+                        gio::File::for_uri(&target),
+                    );
+                }
+            ),
+        );
+        picker.present();
+    }
+
+    fn transfer(
+        file_selector: &FileSelector,
+        transfer: util::Transfer,
+        sources: Vec<gio::File>,
+        target_dir: gio::File,
+    ) {
+        glib::g_debug!(
+            LOG_DOMAIN,
+            "{transfer:?} {} file(s) to {}",
+            sources.len(),
+            target_dir.uri()
+        );
+
+        glib::spawn_future_local(glib::clone!(
+            #[weak]
+            file_selector,
+            async move {
+                let total = sources.len();
+                let errors = gio::spawn_blocking(move || {
+                    util::transfer_files(transfer, &sources, &target_dir)
+                })
+                .await
+                .unwrap_or_else(|_| vec![glib::Error::new(gio::IOErrorEnum::Failed, "panicked")]);
+                for e in &errors {
+                    glib::g_warning!(LOG_DOMAIN, "{transfer:?} failed: {e}");
+                }
+
+                let message = match (errors.as_slice(), transfer) {
+                    ([], util::Transfer::Copy) => gettextrs::gettext("Copied"),
+                    ([], util::Transfer::Move) => gettextrs::gettext("Moved"),
+                    ([e], util::Transfer::Copy) if total == 1 => util::copy_error_message(e),
+                    ([e], util::Transfer::Move) if total == 1 => util::move_error_message(e),
+                    (_, util::Transfer::Copy) => gettextrs::ngettext(
+                        "Failed to copy {} of {} file",
+                        "Failed to copy {} of {} files",
+                        total as u32,
+                    )
+                    .replacen("{}", &errors.len().to_string(), 1)
+                    .replacen("{}", &total.to_string(), 1),
+                    (_, util::Transfer::Move) => gettextrs::ngettext(
+                        "Failed to move {} of {} file",
+                        "Failed to move {} of {} files",
+                        total as u32,
+                    )
+                    .replacen("{}", &errors.len().to_string(), 1)
+                    .replacen("{}", &total.to_string(), 1),
+                };
+
+                let toast = adw::Toast::builder().title(&message).timeout(2).build();
+                file_selector.show_toast(toast);
+            }
+        ));
     }
 
     fn rename_dialog(&self) {
@@ -383,9 +490,12 @@ impl GridItem {
 
         // The grid item might get recycled meanwhile so don't hold on to it
         glib::spawn_future_local(async move {
-            let result = gio::spawn_blocking(move || delete_recursive(&gio::File::for_uri(&uri)))
-                .await
-                .unwrap_or_else(|_| Err(glib::Error::new(gio::IOErrorEnum::Failed, "panicked")));
+            let result =
+                gio::spawn_blocking(move || util::delete_recursive(&gio::File::for_uri(&uri)))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(glib::Error::new(gio::IOErrorEnum::Failed, "panicked"))
+                    });
 
             let message = match result {
                 Ok(()) => gettextrs::gettext("Deleted"),
@@ -422,6 +532,16 @@ impl GridItem {
         let file = self.get_file();
         let uri = file.uri();
 
+        // Folders can't be copied or moved yet
+        let can_transfer = fs.is_file_manager()
+            && if fs.selecting_multiple() {
+                fs.selected().is_some()
+            } else {
+                info.file_type() != gio::FileType::Directory
+            };
+        self.action_set_enabled("grid-item.copy", can_transfer);
+        self.action_set_enabled("grid-item.move", can_transfer);
+
         let mut add_bookmark = false;
         let mut del_bookmark = false;
         if fs.is_bookmarks_available() && info.file_type() == gio::FileType::Directory {
@@ -448,35 +568,5 @@ impl GridItem {
     #[template_callback]
     fn on_right_click_pressed(&self, _n_press: i32, x: f64, y: f64) {
         self.show_context_menu(x, y);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_delete_recursive() {
-        let base = std::env::temp_dir().join(format!("pfs-delete-{}", std::process::id()));
-        let outside = base.join("outside");
-        let victim = base.join("victim");
-        std::fs::create_dir_all(&outside).unwrap();
-        std::fs::create_dir_all(victim.join("sub/subsub")).unwrap();
-        std::fs::write(outside.join("keep.txt"), "").unwrap();
-        std::fs::write(victim.join("a.txt"), "").unwrap();
-        std::fs::write(victim.join("sub/subsub/b.txt"), "").unwrap();
-        // Must be removed as link, not followed
-        std::os::unix::fs::symlink(&outside, victim.join("link")).unwrap();
-
-        delete_recursive(&gio::File::for_path(&victim)).unwrap();
-
-        assert!(!victim.exists());
-        assert!(outside.join("keep.txt").exists());
-
-        delete_recursive(&gio::File::for_path(outside.join("keep.txt"))).unwrap();
-        assert!(!outside.join("keep.txt").exists());
-        assert!(delete_recursive(&gio::File::for_path(&victim)).is_err());
-
-        let _ = std::fs::remove_dir_all(&base);
     }
 }

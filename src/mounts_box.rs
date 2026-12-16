@@ -231,7 +231,7 @@ impl MountsBox {
                             glib::g_critical!(LOG_DOMAIN, "toast toast");
                             fs.show_toast(toast);
                             break;
-                        };
+                        }
                         current = widget.parent();
                     }
                 }
@@ -266,10 +266,10 @@ impl MountsBox {
         imp.flow_box.remove_all();
 
         let drives = volume_monitor.connected_drives();
-        for drive in drives.iter() {
+        for drive in &drives {
             let volumes = drive.volumes();
             if !volumes.is_empty() {
-                for volume in volumes.iter() {
+                for volume in &volumes {
                     let id = volume.identifier("class");
                     let name = volume.name();
 
@@ -294,9 +294,8 @@ impl MountsBox {
                             glib::g_warning!(LOG_DOMAIN, "'{name}' is a unhandled volume");
                         }
                         continue;
-                    } else {
-                        glib::g_warning!(LOG_DOMAIN, "'{name}' is a unhandled network volume");
                     }
+                    glib::g_warning!(LOG_DOMAIN, "'{name}' is a unhandled network volume");
                 }
             } else {
                 let name = drive.name();
@@ -311,7 +310,7 @@ impl MountsBox {
 
         // Add network volumes that don't have drive
         let volumes = volume_monitor.volumes();
-        for volume in volumes.iter() {
+        for volume in &volumes {
             let id = volume.identifier("class");
             let name = volume.name();
 
@@ -351,7 +350,7 @@ impl MountsBox {
                 // Keep volume around for mounting
                 item.set_volume(volume);
                 glib::g_debug!(LOG_DOMAIN, "'{name}' is not mounted");
-            };
+            }
 
             imp.flow_box.append(&item);
             available = true;
