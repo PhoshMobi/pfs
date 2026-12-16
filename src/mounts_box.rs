@@ -231,7 +231,7 @@ impl MountsBox {
                             glib::g_critical!(LOG_DOMAIN, "toast toast");
                             fs.show_toast(toast);
                             break;
-                        };
+                        }
                         current = widget.parent();
                     }
                 }
@@ -351,7 +351,7 @@ impl MountsBox {
                 // Keep volume around for mounting
                 item.set_volume(volume);
                 glib::g_debug!(LOG_DOMAIN, "'{name}' is not mounted");
-            };
+            }
 
             imp.flow_box.append(&item);
             available = true;
