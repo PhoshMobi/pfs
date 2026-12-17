@@ -278,9 +278,14 @@ pub mod imp {
                         |result| {
                             let this = this.downcast::<super::FileSelector>().unwrap();
                             let can_write = match result {
-                                Ok(file_info) => file_info.boolean(attribute),
+                                Ok(file_info) => {
+                                    // When the attribute doesn't exist we assume writable
+                                    !file_info.has_attribute(attribute)
+                                        || file_info.boolean(attribute)
+                                }
                                 Err(_) => false,
                             };
+                            glib::g_debug!(LOG_DOMAIN, "Folder writable: {can_write}");
                             this.set_can_write(can_write);
                         },
                     );
