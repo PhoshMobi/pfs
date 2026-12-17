@@ -540,7 +540,7 @@ impl GridItem {
                 info.file_type() != gio::FileType::Directory
             };
         self.action_set_enabled("grid-item.copy", can_transfer);
-        self.action_set_enabled("grid-item.move", can_transfer);
+        self.action_set_enabled("grid-item.move", can_transfer && fs.can_write());
 
         let mut add_bookmark = false;
         let mut del_bookmark = false;
