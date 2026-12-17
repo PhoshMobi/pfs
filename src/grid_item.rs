@@ -517,7 +517,7 @@ impl GridItem {
         self.action_set_enabled("grid-item.rename", fs.is_file_manager());
         self.action_set_enabled(
             "grid-item.delete",
-            fs.is_file_manager() && !fs.selecting_multiple(),
+            fs.is_file_manager() && fs.can_write() && !fs.selecting_multiple(),
         );
         self.action_set_enabled(
             "grid-item.new-folder",
