@@ -517,7 +517,7 @@ impl GridItem {
         self.action_set_enabled("grid-item.rename", fs.is_file_manager());
         self.action_set_enabled(
             "grid-item.delete",
-            fs.is_file_manager() && !fs.selecting_multiple(),
+            fs.is_file_manager() && fs.can_write() && !fs.selecting_multiple(),
         );
         self.action_set_enabled(
             "grid-item.new-folder",
@@ -540,7 +540,7 @@ impl GridItem {
                 info.file_type() != gio::FileType::Directory
             };
         self.action_set_enabled("grid-item.copy", can_transfer);
-        self.action_set_enabled("grid-item.move", can_transfer);
+        self.action_set_enabled("grid-item.move", can_transfer && fs.can_write());
 
         let mut add_bookmark = false;
         let mut del_bookmark = false;
